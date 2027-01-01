@@ -1,7 +1,7 @@
 /**
  * 学期工具：把学校页面上的 "2026-2027学年第X学期" 归一化成稳定 key。
  */
-const TERM_PATTERN: RegExp = /(20\d{2})\s*[-－—]\s*(20\d{2})\s*学年?\s*第?([一二12])学期/;
+const TERM_PATTERN: RegExp = /(20\d{2})\s*[-－—]\s*(20\d{2})\s*(?:学年?)?\s*第?\s*([一二12])\s*学期/;
 
 export class TermInfo {
   year: number = 0;

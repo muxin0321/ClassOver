@@ -33,6 +33,7 @@ export interface WebResult {
   state?: string;
   error?: string;
   stage?: string;
+  optionsSummary?: string;
   captcha?: boolean;
   image?: string;
   message?: string;
@@ -590,6 +591,9 @@ export class JwxtWeb {
         continue;
       }
       if (result.terms && Array.isArray(result.terms)) {
+        if (terms.length === 0 && result.terms.length > 0) {
+          hilog.info(DOMAIN, 'JwxtWeb', 'schedule terms=%{public}s', result.terms.join('|'));
+        }
         terms = result.terms;
       }
       if (result.selectedTerm) {

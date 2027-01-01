@@ -60,6 +60,27 @@ export class Motion {
     return LIVELY ? curves.springMotion(0.34, 0.72) : curves.springMotion(0.30, 0.80);
   }
 
+  static readonly CARD_EXPAND: number = 340;
+  static readonly CARD_RETURN: number = 365;
+  static readonly CARD_DETAIL_OUT: number = 200;
+  static readonly CARD_BACKDROP_OUT: number = 348;
+  static readonly CARD_LABEL_FADE: number = 400;
+
+  /** 接近匀速，避免短时间内文字对比度突然升高。 */
+  static cardLabelFade(): ICurve {
+    return curves.cubicBezierCurve(0.33, 0.15, 0.67, 0.85);
+  }
+
+  /** 展开时容许轻微过冲。 */
+  static cardExpand(): ICurve {
+    return curves.springMotion(0.32, 0.75);
+  }
+
+  /** 收回时平缓起步，中段加速，最后减速停在原卡片上。 */
+  static cardReturn(): ICurve {
+    return curves.cubicBezierCurve(0.42, 0.0, 0.42, 1.0);
+  }
+
   /** 进度条推进。 */
   static progress(): ICurve {
     return curves.cubicBezierCurve(0.25, 1.0, 0.30, 1.0);

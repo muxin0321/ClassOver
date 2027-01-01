@@ -4,7 +4,7 @@
   function text(n){return clean(n&&(n.innerText||n.textContent));}
   function compact(s){return clean(s).replace(/\s/g,'');}
   function normalized(s){return clean(s).replace(/[－—–～~至]/g,'-').replace(/[，、]/g,',').replace(/（/g,'(').replace(/）/g,')').replace(/：/g,':');}
-  function term(s){var m=clean(s).match(/(20\d{2})\s*[-－—]\s*(20\d{2})\s*学年?\s*第?([一二12])学期/);if(!m||+m[2]!==+m[1]+1)return null;return {year:+m[1],half:/[一1]/.test(m[3])?1:2,label:m[1]+'-'+m[2]+'学年第'+(/[一1]/.test(m[3])?'一':'二')+'学期'};}
+  function term(s){var m=clean(s).match(/(20\d{2})\s*[-－—]\s*(20\d{2})\s*(?:学年?)?\s*第?\s*([一二12])\s*学期/);if(!m||+m[2]!==+m[1]+1)return null;return {year:+m[1],half:/[一1]/.test(m[3])?1:2,label:m[1]+'-'+m[2]+'学年第'+(/[一1]/.test(m[3])?'一':'二')+'学期'};}
   function school(doc){try{return new URL(doc.URL).origin==='https://jwxt.jhun.edu.cn';}catch(e){return false;}}
   // Work-list traversal handles deeply nested reports and repeated frame references.
   function documents(root){var queue=[root],seen=new Set(),out=[];while(queue.length){var d=queue.shift();if(!d||seen.has(d)||!school(d))continue;seen.add(d);out.push(d);Array.from(d.querySelectorAll('iframe,frame')).forEach(function(f){try{if(f.contentDocument)queue.push(f.contentDocument);}catch(e){}});}return out;}

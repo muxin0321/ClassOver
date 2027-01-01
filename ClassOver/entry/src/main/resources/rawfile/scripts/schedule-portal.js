@@ -2,6 +2,13 @@
   'use strict';
   var state=window.__classoverListJob;
   if(!state||state.id!==job)state=window.__classoverListJob={id:job,phase:'menu',target:parser.term(requested),terms:[]};
+  function optionTerm(o){
+    if(!o)return null;
+    var label=parser.term(o.textContent);
+    if(label)return label;
+    var m=String(o.value||'').trim().match(/^(20\d{2})-([01])$/);
+    return m?parser.term(m[1]+'-'+(+m[1]+1)+'第'+(+m[2]+1)+'学期'):null;
+  }
   var docs=parser.documents(document);
   function result(data){data.terms=state.terms;if(state.target)data.selectedTerm=state.target.label;return data;}
   function wait(stage){return result({error:'waiting',stage:stage});}
@@ -20,10 +27,10 @@
   var selector=form.querySelector('#xnxq'),list=form.querySelector('#cxfs_lb'),frame=form.querySelector('#frmReport'),report;
   try{report=frame.contentDocument;}catch(e){return wait('report-loading');}
   if(state.phase==='term'){
-    state.terms=Array.from(selector.options).map(function(o){return parser.term(o.textContent);}).filter(Boolean).map(function(t){return t.label;});
+    state.terms=Array.from(selector.options).map(function(o){return optionTerm(o);}).filter(Boolean).map(function(t){return t.label;});
     if(!state.terms.length)return wait('term-loading');
-    if(!state.target){var selected=selector.options[selector.selectedIndex];state.target=parser.term(selected&&selected.textContent)||parser.term(document.body&&(document.body.innerText||document.body.textContent))||parser.term(state.terms[0]);}
-    var option=Array.from(selector.options).find(function(o){var t=parser.term(o.textContent);return t&&t.label===state.target.label;});
+    if(!state.target){var selected=selector.options[selector.selectedIndex];state.target=optionTerm(selected)||parser.term(document.body&&(document.body.innerText||document.body.textContent))||parser.term(state.terms[0]);}
+    var option=Array.from(selector.options).find(function(o){var t=optionTerm(o);return t&&t.label===state.target.label;});
     if(!option)return result({error:'unavailable'});
     state.form=form;state.termValue=option.value;
     if(selector.value!==option.value){selector.value=option.value;selector.dispatchEvent(new Event('change',{bubbles:true}));}

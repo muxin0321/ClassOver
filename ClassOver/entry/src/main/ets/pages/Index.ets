@@ -5,7 +5,7 @@ import { url } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Course } from '../model/Course';
 import { DEFAULT_ENDS, DEFAULT_STARTS, Schedule } from '../model/Schedule';
-import { weekOfTerm, parseTerm, termEnded } from '../model/Term';
+import { weekOfTerm, parseTerm, termEnded, TermInfo } from '../model/Term';
 import { ClassSlot, DayStatus, NextClassBar } from '../components/NextClassBar';
 import { AppPrefs } from '../store/AppPrefs';
 import { AcademicStore } from '../store/AcademicStore';
@@ -235,6 +235,14 @@ struct Index {
   @State sheetKind: number = 0; // 1 登录, 2 课程详情, 3 周校准, 4 跳转周
   @State sheetIn: boolean = true;
   @State sheetOpenSeq: number = 0;
+  @State cardVisible: boolean = false;
+  @State activeCardId: string = '';
+  @State hiddenLabelId: string = '';
+  @State cardWidth: number = 360;
+  @State cardHeight: number = 352;
+  private viewWidth: number = 0;
+  private viewHeight: number = 0;
+  private cardClosing: boolean = false;
   @State selectedCourse: Course | null = null;
 
   @State loginAccount: string = '';
@@ -257,6 +265,7 @@ struct Index {
   private autoSyncStarted: boolean = false;
   private loginWebOpened: boolean = false;
   private autoWeekRefreshing: boolean = false;
+  private fetchingNextTerm: boolean = false;
   private silentSyncBusy: boolean = false;
   private silentSyncTimer: number = -1;
   private silentSyncOk: boolean = false;
@@ -412,7 +421,8 @@ struct Index {
       if (cached) {
         this.schedule = cached;
         this.selectedTerm = cached.term;
-        this.currentWeek = Math.min(Math.max(1, this.currentWeek), Math.max(1, cached.maxWeek));
+        this.currentWeek = this.isFutureTerm(cached.term, cached.startDate) ? 1 :
+          Math.min(Math.max(1, this.currentWeek), Math.max(1, cached.maxWeek));
         this.calibrationWeek = this.currentWeek;
         this.status = cached.savedAt ? `本地课表 · 上次更新 ${formatStamp(cached.savedAt)}` : '本地课表';
         this.loggedIn = this.hasCredential;
@@ -466,8 +476,28 @@ struct Index {
     return Date.now() - schedule.savedAt < CACHE_FRESH_MS;
   }
 
-  /** 当前显示的是不是可选学期里最新的那个（旧学期不显示假期页）。 */
-  private isLatestTerm(): boolean {
+
+  private isFutureTerm(term: string, start: string = ''): boolean {
+    if (start !== '') {
+      return weekOfTerm(start, 0) === 0;
+    }
+    const info = parseTerm(term);
+    const month = new Date().getMonth() + 1;
+    const half = month >= 2 && month < 9 ? 2 : 1;
+    return info !== null && info.year * 2 + info.half > currentAcademicStartYear() * 2 + half;
+  }
+
+  private nextTerm(): string {
+    const info = parseTerm(this.schedule === null ? '' : this.schedule.term);
+    if (info === null) {
+      return '';
+    }
+    const next = info.half === 1 ? new TermInfo(info.year, 2) : new TermInfo(info.year + 1, 1);
+    return this.availableTerms.includes(next.label) ? next.label : '';
+  }
+
+  // 学校提前列出的学期不能取代正在上课的学期。
+  private isCurrentTerm(): boolean {
     const schedule = this.schedule;
     if (schedule === null) {
       return false;
@@ -476,11 +506,17 @@ struct Index {
     if (current === null) {
       return false;
     }
+    if (this.isFutureTerm(schedule.term, schedule.startDate)) {
+      return false;
+    }
+    if (schedule.startDate !== '' && !termEnded(schedule.startDate, schedule.maxWeek)) {
+      return true;
+    }
     const currentKey = current.year * 2 + current.half;
     let latest = currentKey;
     for (let i = 0; i < this.availableTerms.length; i++) {
       const info = parseTerm(this.availableTerms[i]);
-      if (info !== null) {
+      if (info !== null && !this.isFutureTerm(this.availableTerms[i])) {
         latest = Math.max(latest, info.year * 2 + info.half);
       }
     }
@@ -493,7 +529,7 @@ struct Index {
     if (schedule === null || schedule.startDate === '') {
       return false;
     }
-    if (!this.isLatestTerm()) {
+    if (!this.isCurrentTerm()) {
       return false;
     }
     return termEnded(schedule.startDate, schedule.maxWeek);
@@ -508,11 +544,14 @@ struct Index {
 
   /** 当前学期真正的本周；没有历史值时退回归档的校准周。 */
   private effectiveLiveWeek(): number {
+    if (this.schedule !== null && this.isFutureTerm(this.schedule.term, this.schedule.startDate)) {
+      return 1;
+    }
     if (this.liveWeek > 0) {
       return this.liveWeek;
     }
     const schedule = this.schedule;
-    if (schedule !== null && schedule.startDate !== '' && this.isLatestTerm()) {
+    if (schedule !== null && schedule.startDate !== '' && this.isCurrentTerm()) {
       const week = weekOfTerm(schedule.startDate, schedule.maxWeek);
       if (week > 0) {
         return week;
@@ -538,11 +577,15 @@ struct Index {
       let start = schedule.startDate;
       if (!start && this.jwxt !== null && this.webReady) {
         start = await this.jwxt.fetchTermStart(schedule.term);
+        if (this.schedule === null || this.schedule.term !== schedule.term) {
+          this.autoWeekRefreshing = false;
+          setTimeout(() => { this.refreshAutoWeek(); }, 0);
+          return;
+        }
         if (start) {
-          schedule.startDate = start;
-          this.schedule = schedule;
+          this.schedule.startDate = start;
           if (this.store !== null) {
-            this.store.save(schedule);
+            this.store.save(this.schedule);
           }
           this.refreshVacation();
         }
@@ -556,7 +599,7 @@ struct Index {
         return;
       }
       this.autoWeekValue = autoWeek;
-      if (this.isLatestTerm()) {
+      if (this.isCurrentTerm()) {
         // liveWeek 始终表示当前学期真正的本周，供切换学期/回到本周使用。
         this.liveWeek = autoWeek;
         AppPrefs.setNumber('liveWeek', autoWeek);
@@ -679,7 +722,67 @@ struct Index {
     }
   }
 
+  onBackPress(): boolean {
+    if (!this.cardVisible) {
+      return false;
+    }
+    this.dismissCard();
+    return true;
+  }
+
+  private dismissCard(): void {
+    if (this.cardClosing || !this.cardVisible) {
+      return;
+    }
+    this.cardClosing = true;
+    this.getUIContext().animateTo({
+      duration: Motion.CARD_RETURN, curve: Motion.cardReturn(),
+      onFinish: () => {
+        this.cardClosing = false;
+        // 从共享转场结束算起，避免外框遮住文字淡入的前半段。
+        this.getUIContext().animateTo({
+          duration: Motion.CARD_LABEL_FADE, curve: Motion.cardLabelFade()
+        }, () => {
+          this.hiddenLabelId = '';
+        });
+      }
+    }, () => {
+      this.cardVisible = false;
+    });
+  }
+
+  // 只用课程和节次标识方块，滚动、主题和高亮改变时仍配对到同一门课。
+  private cardId(layout: CourseLayout): string {
+    const c = layout.course;
+    return 'course-' + c.identity() + '-' + c.start + '-' + c.end;
+  }
+
+  private presentCard(layout: CourseLayout): void {
+    if (this.cardVisible || this.cardClosing) {
+      return;
+    }
+    this.selectedCourse = layout.course;
+    if (!this.viewWidth || !this.viewHeight) {
+      this.openSheet(2);
+      return;
+    }
+    this.cardWidth = Math.min(392, this.viewWidth - 36);
+    this.cardHeight = Math.min(350, this.viewHeight - this.topInset - this.bottomInset - 32);
+    this.activeCardId = this.cardId(layout);
+    this.sheetIn = true;
+    this.getUIContext().animateTo({ duration: 140, curve: Curve.EaseInOut }, () => {
+      this.hiddenLabelId = this.activeCardId;
+    });
+    this.getUIContext().animateTo({ duration: Motion.CARD_EXPAND, curve: Motion.cardExpand() }, () => {
+      this.cardVisible = true;
+    });
+  }
+
   private closeSheet(): void {
+    if (this.cardVisible) {
+      this.dismissCard();
+      return;
+    }
     this.showSheet = false;
   }
 
@@ -706,6 +809,12 @@ struct Index {
   }
 
   private async syncNow(auto: boolean, silent: boolean = false): Promise<void> {
+    if (this.fetchingNextTerm && !this.silentSyncBusy) {
+      if (!silent) {
+        this.toast('正在获取下一学期课表');
+      }
+      return;
+    }
     if (this.syncing || this.silentSyncBusy) {
       if (!silent && this.silentSyncBusy) {
         // 用户主动点了同步，但后台任务正在跑：记下来，结束后补一条结果提示。
@@ -850,6 +959,35 @@ struct Index {
     this.syncNow(false);
   }
 
+  // 只预取学校明确列出的相邻学期，空表或失败不影响已保存的课表。
+  private async cacheNextTerm(term: string): Promise<void> {
+    const next = this.nextTerm();
+    if (!next || this.selectedTerm !== term || this.jwxt === null || this.store === null ||
+      !this.isCurrentTerm() || this.fetchingNextTerm || this.syncing) {
+      return;
+    }
+    this.fetchingNextTerm = true;
+    try {
+      const cached = this.store.load(next);
+      if (cached !== null && cached.courses.length > 0 && Date.now() - cached.savedAt < CACHE_FRESH_MS) {
+        return;
+      }
+      const result = await this.jwxt.syncSchedule(next, 20000);
+      const schedule = result.schedule;
+      if (result.ok && !result.cancelled && this.selectedTerm === term && schedule !== null &&
+        schedule.term === next && schedule.courses.length > 0) {
+        if (cached !== null && !schedule.startDate) {
+          schedule.startDate = cached.startDate;
+        }
+        this.store.save(schedule);
+      }
+    } catch (err) {
+      hilog.warn(DOMAIN, 'Index', 'next term unavailable');
+    } finally {
+      this.fetchingNextTerm = false;
+    }
+  }
+
   private async doSync(silent: boolean = false): Promise<void> {
     if (this.jwxt === null) {
       this.syncing = false;
@@ -871,6 +1009,9 @@ struct Index {
       }
       // 同步期间用户可能已经切换到别的学期：这时旧学期的结果只写缓存，不刷界面。
       const switched = this.selectedTerm !== requestedTerm;
+      if (!switched) {
+        this.applyTerms(outcome.terms);
+      }
       if (outcome.ok && outcome.schedule !== null) {
         const schedule = outcome.schedule;
         if (switched) {
@@ -884,7 +1025,6 @@ struct Index {
         }
         this.schedule = schedule;
         this.selectedTerm = schedule.term;
-        this.applyTerms(outcome.terms);
         this.cancelWeekTransition();
         const maxWeek = Math.max(1, schedule.maxWeek);
         this.currentWeek = Math.min(Math.max(1, this.currentWeek), maxWeek);
@@ -904,6 +1044,7 @@ struct Index {
         } else {
           this.silentSyncOk = true;
         }
+        await this.cacheNextTerm(schedule.term);
         return;
       }
       if (switched) {
@@ -1562,7 +1703,7 @@ struct Index {
         this.updateTodayStatus();
       } else {
         // 没有该学期的本地缓存：清掉旧学期课表，空课表等待同步。
-        const targetWeek = Math.max(1, this.effectiveLiveWeek());
+        const targetWeek = this.isFutureTerm(term) ? 1 : Math.max(1, this.effectiveLiveWeek());
         this.schedule = null;
         this.layouts = [];
         this.currentWeek = targetWeek;
@@ -1572,7 +1713,7 @@ struct Index {
       }
     }
     this.refreshVacation();
-    if (this.syncing || this.silentSyncBusy) {
+    if (this.syncing || this.silentSyncBusy || this.fetchingNextTerm) {
       // 最新操作优先：取消正在跑的任务，它退出后会自动开始这次的学期同步。
       this.pendingTermSync = term;
       this.silentAwaitToast = false;
@@ -1586,12 +1727,12 @@ struct Index {
 
   /** 只有最新学期、浏览周正好是校准本周时，才高亮今天。 */
   private isTodayColumn(day: number): boolean {
-    return this.isLatestTerm() && this.currentWeek === this.calibrationWeek && this.todayDay === day;
+    return this.isCurrentTerm() && this.currentWeek === this.calibrationWeek && this.todayDay === day;
   }
 
   /** 指定周是否正在上这门课；默认按当前浏览周判断。 */
   private isCourseActive(course: Course, week: number = this.currentWeek): boolean {
-    if (!this.isLatestTerm() || week !== this.calibrationWeek || this.todayDay !== course.day) {
+    if (!this.isCurrentTerm() || week !== this.calibrationWeek || this.todayDay !== course.day) {
       return false;
     }
     if (!course.hasWeek(this.calibrationWeek)) {
@@ -1947,54 +2088,72 @@ struct Index {
     return height < 50 ? 2 : (height < 100 ? 5 : 6);
   }
 
-  @Builder CourseCard(layout: CourseLayout) {
-    Column() {
-      Text(layout.course.name)
-        .fontSize(this.titleSize(layout.w, layout.course.name, layout.h))
-        .lineHeight(this.titleSize(layout.w, layout.course.name, layout.h) + 2)
-        .fontWeight(FontWeight.Medium)
+  @Builder CardLabel(layout: CourseLayout) {
+    Text(layout.course.name)
+      .fontSize(this.titleSize(layout.w, layout.course.name, layout.h))
+      .lineHeight(this.titleSize(layout.w, layout.course.name, layout.h) + 2)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(layout.fg)
+      .maxLines(this.titleLines(layout.h))
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .wordBreak(WordBreak.BREAK_ALL)
+      .width('100%')
+      .textAlign(TextAlign.Center)
+    if (layout.course.room) {
+      Text(layout.course.room)
+        .fontSize(Math.min(9, this.titleSize(layout.w, layout.course.name, layout.h)))
+        .lineHeight(11)
         .fontColor(layout.fg)
-        .maxLines(this.titleLines(layout.h))
+        .maxLines(layout.h > 60 ? 2 : 1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .wordBreak(WordBreak.BREAK_ALL)
         .width('100%')
+        .margin({ top: 1 })
         .textAlign(TextAlign.Center)
-      if (layout.course.room) {
-        Text(layout.course.room)
-          .fontSize(Math.min(9, this.titleSize(layout.w, layout.course.name, layout.h)))
-          .lineHeight(11)
-          .fontColor(layout.fg)
-          .maxLines(layout.h > 60 ? 2 : 1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .wordBreak(WordBreak.BREAK_ALL)
-          .width('100%')
-          .margin({ top: 1 })
-          .textAlign(TextAlign.Center)
-      }
     }
-    .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Center)
-    .padding({ left: 4, right: 3, top: 2, bottom: 1 })
+  }
+
+  @Builder CourseCard(layout: CourseLayout, sharedId: string) {
+    Stack() {
+      // 共享层只包含卡片外框，文字始终使用原来的尺寸和位置。
+      if (!this.cardVisible || this.activeCardId !== sharedId) {
+        Stack() {}
+          .width(layout.w)
+          .height(layout.h)
+          .backgroundColor(layout.bg)
+          .outline({
+            width: layout.active ? 2 : 0,
+            color: this.theme.primary,
+            radius: 8
+          })
+          .borderRadius(8)
+          .geometryTransition(sharedId)
+          .transition(TransitionEffect.OPACITY)
+      }
+      Column() {
+        this.CardLabel(layout)
+      }
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+      .padding({ left: 4, right: 3, top: 2, bottom: 1 })
+      .width(layout.w)
+      .height(layout.h)
+      .clip(true)
+      .opacity(sharedId !== '' && this.hiddenLabelId === sharedId ? 0 : 1)
+      .hitTestBehavior(HitTestMode.None)
+    }
     .width(layout.w)
     .height(layout.h)
-    .backgroundColor(layout.bg)
-    .outline({
-      width: layout.active ? 2 : 0,
-      color: this.theme.primary,
-      radius: 8
-    })
-    .borderRadius(8)
     .position({ x: layout.x, y: layout.y })
     .zIndex(2)
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.93 })
     .onClick(() => {
       // 横向滑动刚结束时不要误开课程详情。
       if (this.dragActive || this.weekAnimating ||
         Date.now() - this.lastWeekGestureAt < 300) {
         return;
       }
-      this.selectedCourse = layout.course;
-      this.openSheet(2);
+      this.presentCard(layout);
     })
   }
 
@@ -2071,7 +2230,7 @@ struct Index {
         syncing: this.syncing,
         statusText: this.status,
         hasSchedule: this.schedule !== null,
-        currentTerm: this.isLatestTerm(),
+        currentTerm: this.isCurrentTerm(),
         vacation: this.onVacation,
         statusJson: this.statusJson,
         onTapCourse: (name: string, room: string, start: number, end: number) => {
@@ -2093,7 +2252,7 @@ struct Index {
                 this.GridBackground()
                 Stack() {
                   ForEach(this.layouts, (layout: CourseLayout) => {
-                    this.CourseCard(layout)
+                    this.CourseCard(layout, this.cardId(layout))
                   }, (layout: CourseLayout) => this.courseKey(layout))
                 }
                 .width('100%')
@@ -2103,7 +2262,7 @@ struct Index {
                 if (this.peekVisible) {
                   Stack() {
                     ForEach(this.peekLayouts, (layout: CourseLayout) => {
-                      this.CourseCard(layout)
+                      this.CourseCard(layout, '')
                     }, (layout: CourseLayout) => this.courseKey(layout))
                   }
                   .width('100%')
@@ -2442,7 +2601,7 @@ struct Index {
           .borderRadius(18)
           .margin({ top: 12 })
 
-          Text('版本 0.3.1 · 作者·凩新')
+          Text('版本 0.4.0 · 作者·凩新')
             .fontSize(10)
             .fontColor(this.theme.faint)
             .margin({ top: 18, bottom: 12 })
@@ -2711,7 +2870,58 @@ struct Index {
     .id(`sheet-content-${this.sheetOpenSeq}`)
   }
 
-  @Builder CourseDetailSheet() {
+  @Builder CourseOverlay() {
+    Stack() {}
+      .width('100%')
+      .height('100%')
+      .backdropBlur(12)
+      .backgroundColor('#55081020')
+      .transition(TransitionEffect.asymmetric(
+        TransitionEffect.OPACITY,
+        TransitionEffect.OPACITY.animation({ duration: Motion.CARD_BACKDROP_OUT, curve: Curve.EaseInOut })
+      ))
+      .zIndex(10)
+      .onClick(() => { this.dismissCard(); })
+
+    Stack() {}
+      .width(this.cardWidth)
+      .height(this.cardHeight)
+      .backgroundColor(this.theme.card)
+      .borderRadius(24)
+      .clip(true)
+      .zIndex(11)
+      .geometryTransition(this.activeCardId)
+      .transition(TransitionEffect.OPACITY)
+      .hitTestBehavior(HitTestMode.None)
+
+    // 详情在最终位置独立排版，避免共享容器收窄时重新换行或溢出。
+    Scroll() {
+      this.CourseDetailSheet(true)
+    }
+    .width(this.cardWidth)
+    .height(this.cardHeight)
+    .align(Alignment.Top)
+    .scrollBar(BarState.Off)
+    .borderRadius(24)
+    .clip(true)
+    .zIndex(12)
+    .parallelGesture(SwipeGesture({ direction: SwipeDirection.Vertical, speed: 650 })
+      .onAction((event: GestureEvent) => {
+        if (event.angle > 0) {
+          this.dismissCard();
+        }
+      }))
+  }
+
+  private detailTextTransition(delayMs: number): TransitionEffect {
+    return TransitionEffect.asymmetric(
+      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 4 }))
+        .animation({ duration: 200, delay: delayMs, curve: Curve.EaseInOut }),
+      TransitionEffect.OPACITY.animation({ duration: Motion.CARD_DETAIL_OUT, curve: Curve.EaseInOut })
+    );
+  }
+
+  @Builder CourseDetailSheet(overlay: boolean = false) {
     Column() {
       Row() {
         Column() {
@@ -2738,6 +2948,7 @@ struct Index {
       }
       .width('100%')
       .alignItems(VerticalAlign.Top)
+      .transition(overlay ? this.detailTextTransition(130) : TransitionEffect.IDENTITY)
 
       if (this.selectedCourse !== null) {
         Column() {
@@ -2754,11 +2965,12 @@ struct Index {
         .backgroundColor(this.theme.bg)
         .borderRadius(12)
         .margin({ top: 18 })
+        .transition(overlay ? this.detailTextTransition(190) : TransitionEffect.IDENTITY)
       }
     }
     .width('100%')
     .padding({ left: 20, right: 20, top: 18, bottom: 24 })
-    .backgroundColor(this.theme.card)
+    .backgroundColor(overlay ? Color.Transparent : this.theme.card)
     .opacity(this.sheetIn ? 1 : Motion.SHEET_MIN_OPACITY)
     .translate({ y: this.sheetIn ? 0 : Motion.SHEET_OFFSET })
     .animation({ duration: Motion.SHEET_IN, curve: Motion.easeOut() })
@@ -3047,10 +3259,15 @@ struct Index {
       .height('100%')
       .padding({ top: this.topInset })
 
+      if (this.cardVisible) {
+        this.CourseOverlay()
+      }
+
       // 隐藏的教务系统 Web 容器：负责登录、会话与课表解析。
       // 预览器不支持 ArkWeb（capability 为 mock），此时不创建 Web，避免预览崩溃。
       if (this.webCapable) {
         Web({ src: JWXT_HOME, controller: this.controller })
+          .cacheMode(CacheMode.None)
           .width('100%')
           .height('100%')
           .position({ x: 0, y: 0 })
@@ -3126,6 +3343,14 @@ struct Index {
     .width('100%')
     .height('100%')
     .backgroundColor(this.theme.bg)
+    .onAreaChange((oldArea: Area, area: Area) => {
+      this.viewWidth = Number(area.width);
+      this.viewHeight = Number(area.height);
+      if (this.cardVisible) {
+        this.cardWidth = Math.min(392, this.viewWidth - 36);
+        this.cardHeight = Math.min(350, this.viewHeight - this.topInset - this.bottomInset - 32);
+      }
+    })
     .bindSheet($$this.showSheet, this.ActiveSheet(), {
       height: this.sheetKind === 2 ? 360 : (this.sheetKind === 3 ? 390 : 500),
       backgroundColor: this.theme.card,
